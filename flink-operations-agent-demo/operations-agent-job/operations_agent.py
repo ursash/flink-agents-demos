@@ -19,6 +19,7 @@ import logging
 import os
 from datetime import datetime
 
+from dotenv import find_dotenv, load_dotenv
 from flink_agents.api.agents.agent import Agent
 from flink_agents.api.chat_message import ChatMessage, MessageRole
 from flink_agents.api.decorators import (
@@ -48,6 +49,36 @@ from custom_types_and_prompts import (
     remedy_prompt,
 )
 from tools.operations_agent_tools import OperationsAgentTools
+
+load_dotenv(find_dotenv(usecwd=True), override=False)
+
+DEFAULT_OPENAI_BASE_URL = "https://api.chatfire.site/v1"
+DEFAULT_OPENAI_CHAT_MODEL = "gpt-4o-mini"
+DEFAULT_OPENAI_EMBEDDING_MODEL = "text-embedding-3-small"
+DEFAULT_OPENAI_EMBEDDING_DIMENSIONS = 1536
+
+
+def _normalize_openai_base_url(url: str | None) -> str:
+    normalized = (url or DEFAULT_OPENAI_BASE_URL).rstrip("/")
+    for suffix in ("/chat/completions", "/embeddings"):
+        if normalized.endswith(suffix):
+            normalized = normalized[: -len(suffix)]
+            break
+    return normalized
+
+
+def _get_required_env(primary: str, *fallbacks: str) -> str:
+    for key in (primary, *fallbacks):
+        value = os.getenv(key)
+        if value:
+            return value
+    msg = f"Missing required environment variable. Expected one of: {', '.join((primary, *fallbacks))}"
+    raise ValueError(msg)
+
+
+def _get_int_env(name: str, default: int) -> int:
+    value = os.getenv(name)
+    return int(value) if value else default
 
 
 class FlinkJobOperationsAgent(Agent):
@@ -79,22 +110,26 @@ class FlinkJobOperationsAgent(Agent):
 
     @chat_model_connection
     @staticmethod
-    def tongyi_connection() -> ResourceDescriptor:
-        """TongyiChatModel connection for Flink job problem identification."""
-        api_key = os.getenv("DASHSCOPE_API_KEY")
-        if not api_key:
-            err_msg = "DASHSCOPE_API_KEY environment variable is not set. Please set it in your .env file or environment."
-            raise ValueError(err_msg)
-        return ResourceDescriptor(clazz=ResourceName.ChatModel.TONGYI_CONNECTION, api_key=api_key, request_timeout=60.0)
+    def openai_connection() -> ResourceDescriptor:
+        """OpenAI-compatible chat model connection for Flink job analysis."""
+        return ResourceDescriptor(
+            clazz=ResourceName.ChatModel.OPENAI_CONNECTION,
+            api_key=_get_required_env("OPENAI_API_KEY"),
+            api_base_url=_normalize_openai_base_url(
+                os.getenv("OPENAI_CHAT_API_BASE_URL") or os.getenv("OPENAI_API_BASE_URL")
+            ),
+            timeout=float(os.getenv("OPENAI_REQUEST_TIMEOUT", "60")),
+            max_retries=_get_int_env("OPENAI_MAX_RETRIES", 3),
+        )
 
     @chat_model_setup
     @staticmethod
     def problem_identification_chat_model() -> ResourceDescriptor:
         """ChatModel setup for Flink job problem identification."""
         return ResourceDescriptor(
-            clazz=ResourceName.ChatModel.TONGYI_SETUP,
-            connection="tongyi_connection",
-            model="qwen-flash",
+            clazz=ResourceName.ChatModel.OPENAI_SETUP,
+            connection="openai_connection",
+            model=os.getenv("OPENAI_CHAT_MODEL", DEFAULT_OPENAI_CHAT_MODEL),
             prompt="problem_identification_prompt",
             extract_reasoning=True,
             tools=OperationsAgentTools.get_problem_identification_tool_names(),
@@ -105,9 +140,9 @@ class FlinkJobOperationsAgent(Agent):
     def diagnosis_chat_model() -> ResourceDescriptor:
         """ChatModel setup for Flink job diagnosis."""
         return ResourceDescriptor(
-            clazz=ResourceName.ChatModel.TONGYI_SETUP,
-            connection="tongyi_connection",
-            model="qwen-flash",
+            clazz=ResourceName.ChatModel.OPENAI_SETUP,
+            connection="openai_connection",
+            model=os.getenv("OPENAI_CHAT_MODEL", DEFAULT_OPENAI_CHAT_MODEL),
             prompt="diagnosis_prompt",
             extract_reasoning=True,
             tools=OperationsAgentTools.get_diagnosis_tool_names(),
@@ -118,9 +153,9 @@ class FlinkJobOperationsAgent(Agent):
     def remedy_chat_model() -> ResourceDescriptor:
         """ChatModel setup for Flink job remedy."""
         return ResourceDescriptor(
-            clazz=ResourceName.ChatModel.TONGYI_SETUP,
-            connection="tongyi_connection",
-            model="qwen-flash",
+            clazz=ResourceName.ChatModel.OPENAI_SETUP,
+            connection="openai_connection",
+            model=os.getenv("OPENAI_CHAT_MODEL", DEFAULT_OPENAI_CHAT_MODEL),
             prompt="remedy_prompt",
             extract_reasoning=True,
             tools=OperationsAgentTools.get_remedy_tool_names(),
@@ -129,20 +164,26 @@ class FlinkJobOperationsAgent(Agent):
     @embedding_model_connection
     @staticmethod
     def embedding_model_connection() -> ResourceDescriptor:
-        """EmbeddingModelConnection responsible for ollama model service connection."""
+        """OpenAI-compatible embedding model connection."""
         return ResourceDescriptor(
-            clazz=ResourceName.EmbeddingModel.OLLAMA_CONNECTION,
-            host="http://localhost:11434",
+            clazz=ResourceName.EmbeddingModel.OPENAI_CONNECTION,
+            api_key=_get_required_env("OPENAI_EMBEDDING_API_KEY", "OPENAI_API_KEY"),
+            base_url=_normalize_openai_base_url(
+                os.getenv("OPENAI_EMBEDDING_API_BASE_URL") or os.getenv("OPENAI_API_BASE_URL")
+            ),
+            request_timeout=float(os.getenv("OPENAI_EMBEDDING_REQUEST_TIMEOUT", "30")),
+            max_retries=_get_int_env("OPENAI_MAX_RETRIES", 3),
         )
 
     @embedding_model_setup
     @staticmethod
     def embedding_model() -> ResourceDescriptor:
-        """EmbeddingModel which focus on math, and reuse ChatModelConnection."""
+        """EmbeddingModel setup for vector retrieval."""
         return ResourceDescriptor(
-            clazz=ResourceName.EmbeddingModel.OLLAMA_SETUP,
+            clazz=ResourceName.EmbeddingModel.OPENAI_SETUP,
             connection="embedding_model_connection",
-            model=os.environ.get("OLLAMA_EMBEDDING_MODEL", "nomic-embed-text:latest"),
+            model=os.getenv("OPENAI_EMBEDDING_MODEL", DEFAULT_OPENAI_EMBEDDING_MODEL),
+            dimensions=_get_int_env("OPENAI_EMBEDDING_DIMENSIONS", DEFAULT_OPENAI_EMBEDDING_DIMENSIONS),
         )
 
     @vector_store
@@ -155,7 +196,7 @@ class FlinkJobOperationsAgent(Agent):
             embedding_model="embedding_model",
             host="http://localhost:9200",
             index="my_documents",
-            dims=768,
+            dims=_get_int_env("OPENAI_EMBEDDING_DIMENSIONS", DEFAULT_OPENAI_EMBEDDING_DIMENSIONS),
         )
 
     @action(InputEvent, ChatResponseEvent)

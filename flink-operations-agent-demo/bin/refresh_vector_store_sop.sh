@@ -24,6 +24,18 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 
 cd "$PROJECT_ROOT"
 
+if [ -f "$PROJECT_ROOT/.env" ]; then
+    set -a
+    source "$PROJECT_ROOT/.env"
+    set +a
+fi
+
 source venv/bin/activate
+
+if [ -z "${OPENAI_API_KEY:-${OPENAI_EMBEDDING_API_KEY:-}}" ]; then
+    echo "Error: OPENAI_API_KEY is not set."
+    echo "Put it in .env or export it before refreshing the vector store."
+    exit 1
+fi
 
 python bin/internal/upload_sop_to_elasticsearch.py

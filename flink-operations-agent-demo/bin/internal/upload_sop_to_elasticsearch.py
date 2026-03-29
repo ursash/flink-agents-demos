@@ -20,19 +20,45 @@ from pathlib import Path
 from typing import Any, Sequence
 
 import yaml
+from dotenv import find_dotenv, load_dotenv
 from elasticsearch import Elasticsearch
-from ollama import Client
+from openai import OpenAI
 from pydantic import BaseModel
 
 # =============================================================================
 # Configuration
 # =============================================================================
 
+load_dotenv(find_dotenv(usecwd=True), override=False)
+
 ELASTICSEARCH_URL = "http://localhost:9200"
-OLLAMA_HOST = "http://localhost:11434"
-OLLAMA_TIMEOUT = 30.0
-EMBEDDING_MODEL = os.environ.get("OLLAMA_EMBEDDING_MODEL", "nomic-embed-text:latest")
+DEFAULT_OPENAI_BASE_URL = "https://api.chatfire.site/v1"
+DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small"
+DEFAULT_EMBEDDING_DIMENSIONS = 1536
 ELASTICSEARCH_INDEX = "my_documents"
+
+
+def _normalize_openai_base_url(url: str | None) -> str:
+    normalized = (url or DEFAULT_OPENAI_BASE_URL).rstrip("/")
+    for suffix in ("/chat/completions", "/embeddings"):
+        if normalized.endswith(suffix):
+            normalized = normalized[: -len(suffix)]
+            break
+    return normalized
+
+
+def _get_required_env(primary: str, *fallbacks: str) -> str:
+    for key in (primary, *fallbacks):
+        value = os.getenv(key)
+        if value:
+            return value
+    msg = f"Missing required environment variable. Expected one of: {', '.join((primary, *fallbacks))}"
+    raise ValueError(msg)
+
+
+def _get_int_env(name: str, default: int) -> int:
+    value = os.getenv(name)
+    return int(value) if value else default
 
 
 # =============================================================================
@@ -56,7 +82,7 @@ class ClientManager:
     """Manage singleton instances of external service clients."""
 
     _elasticsearch_client: Elasticsearch | None = None
-    _ollama_client: Client | None = None
+    _openai_client: OpenAI | None = None
 
     @classmethod
     def get_elasticsearch_client(cls) -> Elasticsearch:
@@ -66,11 +92,18 @@ class ClientManager:
         return cls._elasticsearch_client
 
     @classmethod
-    def get_ollama_client(cls) -> Client:
-        """Get or create Ollama client."""
-        if cls._ollama_client is None:
-            cls._ollama_client = Client(host=OLLAMA_HOST, timeout=OLLAMA_TIMEOUT)
-        return cls._ollama_client
+    def get_openai_client(cls) -> OpenAI:
+        """Get or create OpenAI-compatible client."""
+        if cls._openai_client is None:
+            cls._openai_client = OpenAI(
+                api_key=_get_required_env("OPENAI_EMBEDDING_API_KEY", "OPENAI_API_KEY"),
+                base_url=_normalize_openai_base_url(
+                    os.getenv("OPENAI_EMBEDDING_API_BASE_URL") or os.getenv("OPENAI_API_BASE_URL")
+                ),
+                timeout=float(os.getenv("OPENAI_EMBEDDING_REQUEST_TIMEOUT", "30")),
+                max_retries=_get_int_env("OPENAI_MAX_RETRIES", 3),
+            )
+        return cls._openai_client
 
 
 # =============================================================================
@@ -116,33 +149,27 @@ def load_all_sops_from_file() -> list[SopDocument]:
 
 def get_embedding(
     text: str | Sequence[str],
-    model: str = EMBEDDING_MODEL,
-    keep_alive: str | None = None,
+    model: str = DEFAULT_EMBEDDING_MODEL,
     **options: Any,
 ) -> list[float] | list[list[float]]:
-    """Get embedding vector for given text using Ollama.
+    """Get embedding vector for given text using an OpenAI-compatible API.
 
     Args:
         text: Single text string or sequence of texts to embed.
-        model: Ollama model name for embedding.
-        keep_alive: How long to keep the model loaded.
-        truncate: Whether to truncate input if too long.
+        model: Embedding model name.
         **options: Additional model options.
 
     Returns:
         Single embedding vector if text is string, otherwise list of vectors.
     """
-    ollama_client = ClientManager.get_ollama_client()
-
-    response = ollama_client.embed(
+    openai_client = ClientManager.get_openai_client()
+    response = openai_client.embeddings.create(
         model=model,
         input=text,
-        truncate=True,
-        keep_alive=keep_alive,
-        options=options if options else None,
+        dimensions=options.get("dimensions"),
     )
 
-    embeddings = [list(embedding) for embedding in response.embeddings]
+    embeddings = [list(embedding.embedding) for embedding in response.data]
     return embeddings[0] if isinstance(text, str) else embeddings
 
 
@@ -155,7 +182,11 @@ def upload_sop_to_elasticsearch(sop: SopDocument, index_name: str = ELASTICSEARC
     """
     elasticsearch_client = ClientManager.get_elasticsearch_client()
 
-    vector = get_embedding(sop.description)
+    vector = get_embedding(
+        sop.description,
+        model=os.getenv("OPENAI_EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL),
+        dimensions=_get_int_env("OPENAI_EMBEDDING_DIMENSIONS", DEFAULT_EMBEDDING_DIMENSIONS),
+    )
 
     elasticsearch_client.index(
         index=index_name,

@@ -99,7 +99,6 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# Activate virtual environment if exists
 if [ -f "$PROJECT_DIR/venv/bin/activate" ]; then
     source "$PROJECT_DIR/venv/bin/activate"
 fi

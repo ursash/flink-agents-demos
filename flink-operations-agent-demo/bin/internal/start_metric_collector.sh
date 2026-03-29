@@ -140,7 +140,6 @@ echo "  Collection interval:   ${INTERVAL}s"
 echo "====================================================="
 echo ""
 
-# Activate virtual environment if exists
 if [ -f "$PROJECT_DIR/venv/bin/activate" ]; then
     source "$PROJECT_DIR/venv/bin/activate"
 fi

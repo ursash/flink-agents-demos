@@ -41,6 +41,18 @@ echo "=========================================="
 
 cd "$PROJECT_ROOT"
 
+if [ -f "$PROJECT_ROOT/.env" ]; then
+    set -a
+    source "$PROJECT_ROOT/.env"
+    set +a
+fi
+
+if [ -z "${OPENAI_API_KEY:-}" ]; then
+    echo "Error: OPENAI_API_KEY is not set."
+    echo "Put it in .env or export it before starting the operations agent job."
+    exit 1
+fi
+
 source venv/bin/activate
 export PYTHONPATH=$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
 

@@ -52,17 +52,16 @@ Finally, the system outputs a complete **operations record** and feeds it back t
 ## Prerequisites
 
 - **Docker**: For running Kafka and Elasticsearch
-- **Ollama**: For generating embeddings (install from https://ollama.ai)
-    - Required model: `nomic-embed-text:latest`
-    - Run: `ollama pull nomic-embed-text:latest`
+- **uv**: For managing the Python runtime
 - **Python 3.10 or 3.11**: For PyFlink and operations agent
 - **Java 11+**: For building and running Flink jobs
 - **Maven**: For building sample jobs
 - **curl**: For downloading dependencies
-- **DashScope API Key**: For AI-powered diagnosis
-    - Sign up at https://dashscope.aliyun.com
-    - Set environment variable: `export DASHSCOPE_API_KEY=your_api_key_here`
-    - If you prefer not to use Tongyi, you can modify the chat model section in `operations-agent-job/operations_agent.py`. We didn't use Ollama by default because smaller models have poor demo performance, while larger models run slowly on personal computers. For more chat model options, see the [Flink Agents Documentation](https://nightlies.apache.org/flink/flink-agents-docs-release-0.2/docs/development/chat_models/).
+- **OpenAI-compatible API Key**: For chat completions and embeddings
+    - Copy `.env.example` to `.env`
+    - Set `OPENAI_API_KEY`
+    - Set `OPENAI_API_BASE_URL`
+    - If chat and embeddings use different endpoints, set `OPENAI_CHAT_API_BASE_URL` and `OPENAI_EMBEDDING_API_BASE_URL`
 
 
 ## Quick Start
@@ -197,21 +196,15 @@ If diagnosis results are not generated:
 - Check Kafka topics have messages: `docker exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic operations_record --from-beginning`
 - Ensure Elasticsearch is accessible: `curl http://localhost:9200`
 - Verify SOPs are uploaded: `curl http://localhost:9200/my_documents/_count`
-- Check Ollama is running: `curl http://localhost:11434/api/tags`
+- Check your OpenAI-compatible endpoint and API key in `.env`
 - Check agent job logs for errors
 
-### Ollama Issues
+### OpenAI-Compatible API Issues
 
-If Ollama-related errors occur:
+If model-related errors occur:
 ```bash
-# Check if Ollama is running
-curl http://localhost:11434/api/tags
-
-# Pull the required embedding model
-ollama pull nomic-embed-text:latest
-
-# Verify model is available
-ollama list | grep nomic-embed-text
+# Verify your .env exists and contains the API key
+cat .env
 ```
 
 ## Cleanup

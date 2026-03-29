@@ -33,6 +33,89 @@ echo "====================================================="
 
 cd "$PROJECT_DIR"
 
+if [ -f "$PROJECT_DIR/.env" ]; then
+    set -a
+    source "$PROJECT_DIR/.env"
+    set +a
+fi
+
+resolve_python_bin() {
+    if ! command -v uv >/dev/null 2>&1; then
+        echo "Error: uv is required but was not found in PATH." >&2
+        exit 1
+    fi
+
+    if [ -n "${FLINK_DEMO_PYTHON_BIN:-}" ]; then
+        if [ ! -x "$FLINK_DEMO_PYTHON_BIN" ]; then
+            echo "Error: FLINK_DEMO_PYTHON_BIN is set but not executable: $FLINK_DEMO_PYTHON_BIN" >&2
+            exit 1
+        fi
+        echo "$FLINK_DEMO_PYTHON_BIN"
+        return
+    fi
+
+    for version in 3.11 3.10; do
+        uv_python=$(uv python find "$version" 2>/dev/null || true)
+        if [ -n "$uv_python" ] && [ -x "$uv_python" ]; then
+            echo "$uv_python"
+            return
+        fi
+    done
+
+    echo "Python 3.11 not found via uv. Installing it..."
+    uv python install 3.11
+    uv_python=$(uv python find 3.11 2>/dev/null || true)
+    if [ -n "$uv_python" ] && [ -x "$uv_python" ]; then
+        echo "$uv_python"
+        return
+    fi
+
+    echo "Error: Failed to provision Python 3.10/3.11 via uv." >&2
+    exit 1
+}
+
+resolve_java_home() {
+    if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ]; then
+        echo "$JAVA_HOME"
+        return
+    fi
+
+    if ! command -v java >/dev/null 2>&1; then
+        echo "Error: java was not found in PATH and JAVA_HOME is not set." >&2
+        exit 1
+    fi
+
+    local java_bin
+    java_bin="$(command -v java)"
+
+    if command -v readlink >/dev/null 2>&1; then
+        java_bin="$(readlink -f "$java_bin" 2>/dev/null || echo "$java_bin")"
+    fi
+
+    local detected_java_home
+    detected_java_home="$(dirname "$(dirname "$java_bin")")"
+
+    if [ ! -x "$detected_java_home/bin/java" ]; then
+        echo "Error: Failed to resolve JAVA_HOME from java executable: $java_bin" >&2
+        exit 1
+    fi
+
+    echo "$detected_java_home"
+}
+
+PYTHON_BIN="$(resolve_python_bin)"
+PYTHON_VERSION="$("$PYTHON_BIN" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+
+if [ "$PYTHON_VERSION" != "3.10" ] && [ "$PYTHON_VERSION" != "3.11" ]; then
+    echo "Error: Resolved Python is $PYTHON_VERSION, but this demo requires Python 3.10 or 3.11." >&2
+    exit 1
+fi
+
+echo "Using Python interpreter: $PYTHON_BIN ($PYTHON_VERSION)"
+
+export JAVA_HOME="$(resolve_java_home)"
+echo "Using JAVA_HOME: $JAVA_HOME"
+
 if [ ! -d "flink-1.20.3" ]; then
     # Download Flink 1.20.3 (skip if already exists)
     if [ ! -f "flink-1.20.3-bin-scala_2.12.tgz" ]; then
@@ -66,14 +149,26 @@ else
     echo "flink-sql-connector-kafka-3.4.0-1.20.jar already exists, skipping download"
 fi
 
-# Create a virtual environment in a directory named 'venv'
-if [ ! -d "venv" ]; then
-    python3 -m venv venv
+if [ -d "venv" ]; then
+    if [ ! -x "venv/bin/python" ]; then
+        echo "Existing venv is incomplete. Recreating it..."
+        rm -rf venv
+    else
+        VENV_PYTHON_VERSION="$(venv/bin/python -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+        if [ "$VENV_PYTHON_VERSION" != "$PYTHON_VERSION" ]; then
+            echo "Existing venv uses Python $VENV_PYTHON_VERSION, expected $PYTHON_VERSION. Recreating it..."
+            rm -rf venv
+        fi
+    fi
 fi
 
-# Activate the virtual environment
-# On Linux/macOS:
+if [ ! -d "venv" ]; then
+    uv venv venv --python "$PYTHON_BIN"
+fi
+
 source venv/bin/activate
+
+python --version
 
 # Download flink-agents wheel (skip if already exists)
 if [ ! -f "flink_agents-0.2.0-py3-none-any.whl" ]; then
@@ -82,10 +177,14 @@ else
     echo "flink_agents-0.2.0-py3-none-any.whl already exists, skipping download"
 fi
 
-pip install flink_agents-0.2.0-py3-none-any.whl "apache-flink==1.20.3" "elasticsearch~=8.19" "setuptools>=75.3,<82"
+uv pip install --python venv/bin/python \
+    flink_agents-0.2.0-py3-none-any.whl \
+    "apache-flink==1.20.3" \
+    "elasticsearch~=8.19" \
+    "setuptools>=75.3,<82"
 
 # Set PYTHONPATH to your Python site-packages directory
-export PYTHONPATH=$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
+export PYTHONPATH=$(venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
 
 # Copy the JAR from the Python package to Flink's lib directory
 cp $PYTHONPATH/flink_agents/lib/flink-1.20/flink-agents-dist-*.jar $FLINK_HOME/lib/
